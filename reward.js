@@ -2,8 +2,9 @@
  * auto-reward.js — UTM click-based (mobile only, no onload reward)
  *
  * FLOW:
- *   UTM (utm_campign=allcountry) + mobile -> URL strip -> session flag
- *     -> user ke pehle 3-4 button/card clicks pe rewarded ad
+ *   Koi bhi utm_* tag + mobile -> session flag -> no interstitial
+ *     -> onload + pehle 4 button/card clicks pe rewarded ad
+ *   (URL sirf utm_campign=allcountry pe strip hota hai)
  *   Desktop / non-UTM                     -> silent no-op
  */
 
@@ -24,11 +25,14 @@
 var ONLOAD_DELAY_MS = 1200;
 
   var REWARD_AD_UNIT = '/23396527670/quizvoro.org_reward';
+  var AD_LOAD_TIMEOUT_MS = 5000;
 
   var adShowing = false;
   var rewardEventsBound = false;
   var pendingOnClosed = null;
   var activeRewardedSlot = null;
+  var loadTimer = null;
+  var requestId = 0;
 
   function dbg(msg, data, color) {
     if (window._dbg) window._dbg('[auto-reward] ' + msg, data, color);
@@ -57,11 +61,17 @@ var ONLOAD_DELAY_MS = 1200;
       var url = new URL(window.location.href);
       var params = url.searchParams;
       var utmVal = params.get(UTM_KEY);
+      var hasUtm = Array.from(params.keys()).some(function (k) {
+        return k.toLowerCase().indexOf('utm_') === 0;
+      });
 
-      if (utmVal === UTM_VAL) {
+      if (hasUtm) {
         try {
           sessionStorage.setItem(SESSION_FLAG_KEY, '1');
         } catch (e) {}
+
+        // Baaki campaigns ke UTM URL me rehne do, warna analytics unhe track nahi karega
+        if (utmVal !== UTM_VAL) return 'active';
 
         var utmKeys = [
           'utm_campign', 'utm_source', 'utm_medium',
@@ -143,32 +153,49 @@ var ONLOAD_DELAY_MS = 1200;
     } catch (e) {}
   }
 
+  // Ad close ho, ya load hi na ho: slot hatao aur clicks unblock karo
+  function finishReward() {
+    clearTimeout(loadTimer);
+    requestId++;
+    if (activeRewardedSlot) {
+      try {
+        googletag.destroySlots([activeRewardedSlot]);
+      } catch (e) {}
+      activeRewardedSlot = null;
+    }
+    adShowing = false;
+    var cb = pendingOnClosed;
+    pendingOnClosed = null;
+    if (cb) cb();
+  }
+
   function bindRewardEventsOnce() {
     if (rewardEventsBound) return;
     rewardEventsBound = true;
 
     googletag.pubads().addEventListener('rewardedSlotReady', function (event) {
+      if (event.slot !== activeRewardedSlot) return;
       dbg('rewardedSlotReady', null, '#88ff88');
+      clearTimeout(loadTimer);
       event.makeRewardedVisible();
     });
 
-    googletag.pubads().addEventListener('rewardedSlotGranted', function () {
+    googletag.pubads().addEventListener('rewardedSlotGranted', function (event) {
+      if (event.slot !== activeRewardedSlot) return;
       dbg('Reward GRANTED', null, '#ffff00');
       grantCoinsFallback(100);
     });
 
-    googletag.pubads().addEventListener('rewardedSlotClosed', function () {
+    googletag.pubads().addEventListener('rewardedSlotClosed', function (event) {
+      if (event.slot !== activeRewardedSlot) return;
       dbg('Slot closed', null, '#888888');
-      if (activeRewardedSlot) {
-        try {
-          googletag.destroySlots([activeRewardedSlot]);
-        } catch (e) {}
-        activeRewardedSlot = null;
-      }
-      adShowing = false;
-      var cb = pendingOnClosed;
-      pendingOnClosed = null;
-      if (cb) cb();
+      finishReward();
+    });
+
+    googletag.pubads().addEventListener('slotRenderEnded', function (event) {
+      if (event.slot !== activeRewardedSlot || !event.isEmpty) return;
+      dbg('No reward ad filled', null, '#ff4444');
+      finishReward();
     });
   }
 
@@ -176,25 +203,23 @@ var ONLOAD_DELAY_MS = 1200;
     window.googletag = window.googletag || { cmd: [] };
     adShowing = true;
     pendingOnClosed = onClosed || null;
+    var myRequest = ++requestId;
+
+    // GPT block ho (ad blocker) ya ad na aaye to user atke nahi
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(finishReward, AD_LOAD_TIMEOUT_MS);
 
     googletag.cmd.push(function () {
+      if (myRequest !== requestId) return;
+
       if (
         !googletag.enums ||
         !googletag.enums.OutOfPageFormat ||
         !googletag.enums.OutOfPageFormat.REWARDED
       ) {
         dbg('Reward format not supported', null, '#ff4444');
-        adShowing = false;
-        pendingOnClosed = null;
-        if (onClosed) onClosed();
+        finishReward();
         return;
-      }
-
-      if (activeRewardedSlot) {
-        try {
-          googletag.destroySlots([activeRewardedSlot]);
-        } catch (e) {}
-        activeRewardedSlot = null;
       }
 
       var rewardedSlot = googletag.defineOutOfPageSlot(
@@ -204,9 +229,7 @@ var ONLOAD_DELAY_MS = 1200;
 
       if (!rewardedSlot) {
         dbg('defineOutOfPageSlot returned null', null, '#ff4444');
-        adShowing = false;
-        pendingOnClosed = null;
-        if (onClosed) onClosed();
+        finishReward();
         return;
       }
 
@@ -280,6 +303,9 @@ var ONLOAD_DELAY_MS = 1200;
     dbg('Inactive -> no popup, no dialog, no ad. Exiting.', null, '#ffaa00');
     return;
   }
+
+  // Interstitial scripts yeh flag check karte hain
+  window.__utmRewardActive = true;
 
    dbg('Active (UTM + mobile) -> onload + first ' + MAX_REWARD_CLICKS + ' clicks', null, '#88ff88');
   document.addEventListener('click', onUserInteractiveClick, true);

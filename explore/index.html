@@ -27,13 +27,15 @@
       src="https://securepubads.g.doubleclick.net/tag/js/gpt.js"
       crossorigin="anonymous"
     ></script>
+    <script src="../reward.js"></script>
     <script>
       window.googletag = window.googletag || { cmd: [] }
       let interstitialSlot
 
       googletag.cmd.push(() => {
         // ✅ Define interstitial slot
-        interstitialSlot = googletag.defineOutOfPageSlot(
+        // UTM visitors get the rewarded ad (reward.js) instead of the interstitial
+        interstitialSlot = window.__utmRewardActive ? null : googletag.defineOutOfPageSlot(
           '/23396527670/quizvoro.org_inter',
           googletag.enums.OutOfPageFormat.INTERSTITIAL
         )
